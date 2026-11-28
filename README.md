@@ -2,46 +2,66 @@
 
 # Credit Card Fraud Detection
 
-Projeto de machine learning para detecção de fraudes em transações de cartão de crédito, desenvolvido com foco em boas práticas de pré-processamento, tratamento de desbalanceamento de classes e avaliação de modelos.
+Projeto de machine learning para detecção de fraudes em transações de cartão de crédito, com foco em boas práticas de pré-processamento, tratamento de desbalanceamento de classes (~0,17% de fraudes) e avaliação de modelos.
 
 ---
 
-## Experimentos realizados
+## Como rodar
 
-### Experimento 1 — Logistic Regression (baseline)
+1. Baixe o [Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) no Kaggle.
+2. Instale as dependências e configure o caminho dos dados:
 
-Modelo inicial para estabelecer uma baseline de desempenho.
-
-**Problemas identificados e corrigidos durante o desenvolvimento:**
-
-- `StandardScaler` não estava sendo aplicado, deixando `Amount` e `Time` sem normalização
-- `precision_recall_curve` recebia `y_pred` binário em vez de `y_score` (probabilidades), gerando uma curva degenerada com apenas 3 pontos
-
-**Pipeline final:**
-
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env             # ajuste CREDITCARD_DATA_PATH
 ```
-Carga dos dados → StandardScaler (Amount + Time) → train_test_split (70/30) → LogisticRegression → classification_report → Curva PR
+
+3. Rode os experimentos:
+
+```bash
+python train.py                      # split estratificado 70/30
+python train.py --temporal           # teste com as transações mais recentes
+python train.py --drop-duplicates    # remove linhas repetidas
 ```
+
+Cada execução sobrescreve os relatórios. Use `--output outra_pasta` para guardar os resultados separados.
 
 ---
 
-### Experimento 2 — Random Forest + SMOTE
+## Experimentos
 
-Evolução do baseline com modelo mais robusto e tratamento do desbalanceamento de classes (~0.17% de fraudes).
+| Algoritmo | Sem balanceamento | Peso de classe | SMOTE |
+|---|---|---|---|
+| Logistic Regression | `LR` | `LR + peso` | `LR + SMOTE` |
+| Random Forest | `RF` | `RF + peso` | `RF + SMOTE` |
+| XGBoost | `XGB` | `XGB + peso 10`, `XGB + peso` (razão negativos/positivos) | `XGB + SMOTE` |
 
-**Melhorias implementadas:**
-
-- `Amount` substituído por `Amount_Log` (`np.log1p`) para reduzir o efeito de outliers
-- SMOTE aplicado **apenas no treino** após o split, evitando data leakage
-- `StandardScaler` com `fit_transform` no treino e `transform` no teste
-
-**Pipeline final:**
+## Protocolo de avaliação
 
 ```
-Carga dos dados → Amount_Log → drop(Amount) → train_test_split (70/30 ou 80/20)
-→ StandardScaler (Amount_Log + Time) → SMOTE (só no treino)
-→ RandomForestClassifier → classification_report → Curva PR
+Carga → Amount_Log (remove Amount) → split treino/teste
+→ no treino: CV estratificada 5-fold (scaler e SMOTE dentro do pipeline)
+→ threshold de maior F1 nas previsões da CV
+→ reajuste no treino completo → avaliação no teste
 ```
+
+- O modelo é escolhido pela Average Precision da validação cruzada (`AP_cv`).
+- O conjunto de teste não participa da escolha do threshold nem do modelo.
+- Com `--temporal`, o teste é posterior ao treino, mas os folds da CV continuam aleatórios.
+
+## Resultados
+
+Gerados pelo `train.py` em `reports/`:
+
+| Arquivo | Conteúdo |
+|---|---|
+| `metricas.csv` | AP, ROC AUC, precision, recall, F1 e threshold por modelo |
+| `figures/curva_pr.png` | Curvas Precision-Recall de todos os modelos |
+| `figures/matrizes_confusao.png` | Matrizes de confusão em contagens |
+| `figures/threshold.png` | Precision, recall e F1 por threshold (melhor modelo) |
+| `figures/importancia.png` | Variáveis mais importantes (melhor modelo) |
 
 ---
 
@@ -49,18 +69,17 @@ Carga dos dados → Amount_Log → drop(Amount) → train_test_split (70/30 ou 8
 
 ```
 .
-├── frauds_LR.py          # Experimento 1 — Logistic Regression
-├── frauds_RF.py          # Experimento 2 — Random Forest + SMOTE
-├── .env                  # Variáveis de ambiente (não versionado)
-├── .gitignore
+├── src/
+│   ├── config.py      # .env, caminhos e constantes
+│   ├── data.py        # carga e split
+│   ├── models.py      # pipelines
+│   ├── evaluate.py    # CV, threshold e métricas
+│   └── plots.py       # gráficos
+├── train.py           # roda todos os experimentos
+├── requirements.txt
+├── .env.example
 └── README.md
 ```
-
----
-
-### Dataset
-
-[Credit Card Fraud Detection](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) — disponível no Kaggle.
 
 ---
 
@@ -68,18 +87,18 @@ Carga dos dados → Amount_Log → drop(Amount) → train_test_split (70/30 ou 8
 
 | Problema | Impacto | Solução |
 |---|---|---|
-| Scaler sem `fit`/`transform` separados | Data leakage | `fit_transform` no treino, `transform` no teste |
-| SMOTE antes do split | Data leakage nas métricas | Aplicar SMOTE somente após o split |
-| `predict` em vez de `predict_proba` na curva PR | Curva degenerada | Usar `predict_proba(x_test)[:, 1]` |
-| `Amount` sem transformação | Escala desproporcional vs V1–V28 | `np.log1p` + StandardScaler |
-| Threshold fixo em 0.5 | Recall de fraude baixo | Otimizar threshold pela curva PR |
+| Scaler sem `fit`/`transform` separados | Data leakage | Scaler dentro do pipeline |
+| SMOTE antes do split | Data leakage nas métricas | SMOTE dentro do pipeline do imblearn |
+| `predict` em vez de `predict_proba` na curva PR | Curva degenerada | Usar `predict_proba(x)[:, 1]` |
+| Threshold aplicado sobre `predict` | Threshold sem efeito | Aplicar sobre as probabilidades |
+| Threshold escolhido no teste | Resultado otimista | Escolher pela CV no treino |
+| `Amount` junto de `Amount_Log` | Variável redundante | Remover `Amount` |
 
 ---
 
 ## Próximos passos
 
-- [ ] Threshold ótimo via curva Precision-Recall
-- [ ] Validação cruzada estratificada (5-fold, métrica AUC-PR)
-- [ ] XGBoost com `scale_pos_weight`
-- [ ] Comparação de curvas PR e ROC entre modelos
-- [ ] Feature importance do Random Forest
+- [ ] Registrar neste README os resultados com o dataset completo
+- [ ] Busca de hiperparâmetros
+- [ ] Permutation importance ou SHAP
+- [ ] CV temporal para o cenário `--temporal`
